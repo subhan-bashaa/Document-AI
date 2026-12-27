@@ -44,6 +44,8 @@ export default function App() {
   const [selectedDocumentIds, setSelectedDocumentIds] = useState([]);
   const [activeDocument,      setActiveDocument]      = useState(null);
   const [mobileSidebarOpen,   setMobileSidebarOpen]   = useState(false);
+  const [sidebarCollapsed,    setSidebarCollapsed]    = useState(false);
+  const [appToast,            setAppToast]            = useState(null);
 
   // ── Upload state ──────────────────────────────────────────────────────────
   const [isUploading, setIsUploading] = useState(false);
@@ -64,6 +66,13 @@ export default function App() {
   const [activeMessageCitations, setActiveMessageCitations] = useState([]);
 
   const messagesEndRef = useRef(null);
+  const toastTimerRef = useRef(null);
+
+  function notify(message, type = "info") {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setAppToast({ message, type });
+    toastTimerRef.current = setTimeout(() => setAppToast(null), 3200);
+  }
 
   // ── Health check + restore documents & conversations on mount ─────────────
   useEffect(() => {
@@ -214,11 +223,16 @@ export default function App() {
 
     if (uploadErrors.length > 0) {
       setUploadError(uploadErrors.join(" | "));
+      notify("Some files could not be uploaded.", "error");
     }
 
     if (newlyUploadedIds.length > 0) {
       const merged = Array.from(new Set([...selectedDocumentIds, ...newlyUploadedIds]));
       await syncSelectedDocsToConversation(merged);
+      notify(
+        `Uploaded ${newlyUploadedIds.length} PDF${newlyUploadedIds.length > 1 ? "s" : ""} successfully.`,
+        "success"
+      );
     }
 
     setIsUploading(false);
@@ -439,8 +453,10 @@ export default function App() {
       if (activeDocument === docName) {
         setActiveDocument(null);
       }
+      notify(`Deleted "${docName}".`, "info");
     } catch (error) {
       setUploadError(error.message || "Failed to delete document.");
+      notify(error.message || "Failed to delete document.", "error");
       console.error("[ERROR] Delete failed:", error.message);
     }
   }
@@ -455,12 +471,18 @@ export default function App() {
         backendStatus={backendStatus}
         onMenuToggle={() => setMobileSidebarOpen((prev) => !prev)}
         showMenuButton={true}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
         activeMode={activeMode}
         onModeChange={setActiveMode}
       />
 
       {/* 2-panel body */}
-      <div className={`app-body ${mobileSidebarOpen ? "mobile-sidebar-open" : ""}`}>
+      <div
+        className={`app-body ${mobileSidebarOpen ? "mobile-sidebar-open" : ""} ${
+          sidebarCollapsed ? "sidebar-collapsed" : ""
+        }`}
+      >
         {mobileSidebarOpen && (
           <button
             type="button"
@@ -481,7 +503,11 @@ export default function App() {
             onClearDocuments={handleClearDocuments}
             onUpload={handleUpload}
             onDelete={handleDeleteDocument}
-            onSummarize={handleSummarize}
+            onSummarize={() => {
+              setActiveMode("chat");
+              setMobileSidebarOpen(false);
+              handleSummarize();
+            }}
             uploadDisabled={isUploading}
             uploadError={uploadError}
             conversations={conversations}
@@ -489,6 +515,7 @@ export default function App() {
             onNewConversation={handleNewConversation}
             onSelectConversation={handleSelectConversation}
             onDeleteConversation={handleDeleteConversation}
+            onCloseMobile={() => setMobileSidebarOpen(false)}
           />
         </div>
 
@@ -525,6 +552,16 @@ export default function App() {
               onClearChat={handleClearChat}
               onNewConversation={handleNewConversation}
               onCitationClick={handleCitationClick}
+              onModeChange={setActiveMode}
+              onSummarize={handleSummarize}
+              onOpenSidebarUpload={() => {
+                setSidebarCollapsed(false);
+                if (window.innerWidth <= 768) {
+                  setMobileSidebarOpen(true);
+                } else {
+                  document.getElementById("pdf-upload-input")?.click();
+                }
+              }}
             />
           )}
         </div>
@@ -532,6 +569,12 @@ export default function App() {
         {/* Invisible scroll anchor at end of messages */}
         <div ref={messagesEndRef} />
       </div>
+
+      {appToast && (
+        <div className={`app-toast ${appToast.type}`} role="status" aria-live="polite">
+          {appToast.message}
+        </div>
+      )}
 
       {/* PDF Citation Preview Modal */}
       <PdfViewerModal

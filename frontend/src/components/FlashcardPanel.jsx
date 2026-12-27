@@ -1,3 +1,5 @@
+// components/FlashcardPanel.jsx — Flashcards Learning Workspace
+
 import { useState, useEffect } from "react";
 import {
   generateFlashcards,
@@ -6,6 +8,8 @@ import {
   updateFlashcardProgress,
   deleteFlashcardSet,
 } from "../services/api";
+import Flashcard from "./Flashcard";
+import LearningProgress from "./LearningProgress";
 import {
   FlashcardIcon,
   FileIcon,
@@ -15,6 +19,10 @@ import {
   RotateCcwIcon,
   CheckIcon,
   AlertIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  TrashIcon,
+  LoaderIcon,
 } from "./Icons";
 
 const CARD_COUNTS = [5, 10, 15, 20];
@@ -28,7 +36,7 @@ const CONTENT_TYPES = [
   { id: "definitions", label: "Definitions" },
   { id: "key_points", label: "Key Points" },
   { id: "technical_terms", label: "Technical Terms" },
-  { id: "mixed", label: "Mixed Flashcards" },
+  { id: "mixed", label: "Mixed" },
 ];
 
 export default function FlashcardPanel({
@@ -103,7 +111,7 @@ export default function FlashcardPanel({
     setIsGenerating(true);
     try {
       const res = await generateFlashcards({
-        documentIds:    selectedDocs.map((d) => d.document_id),
+        documentIds: selectedDocs.map((d) => d.document_id),
         numCards,
         difficulty,
         contentType,
@@ -186,46 +194,54 @@ export default function FlashcardPanel({
   // ── Setup & History Screen ────────────────────────────────────────────────
   if (view === "setup") {
     return (
-      <section className="quiz-panel" aria-label="AI Flashcard Generator">
-        <div className="quiz-container">
-          <div className="quiz-header-card">
+      <section className="workspace-scroll-panel" aria-label="Flashcards Workspace">
+        <div className="quiz-container animate-fade-in">
+          <div className="workspace-page-header">
+            <div className="workspace-page-icon" aria-hidden="true">
+              <FlashcardIcon size={20} />
+            </div>
             <div>
-              <h2 className="quiz-title"><FlashcardIcon size={20} /> AI Flashcard Generator</h2>
+              <h1 className="quiz-title">Flashcards Workspace</h1>
               <p className="quiz-subtitle">
-                Generate source-grounded study flashcards from your selected PDFs with progress tracking and citations.
+                Build active-recall study decks from your PDFs with progress tracking and citations.
               </p>
             </div>
           </div>
 
           {error && (
             <div className="quiz-error-banner" role="alert">
-              <AlertIcon size={15} /> <span>{error}</span>
+              <AlertIcon size={15} />
+              <span>{error}</span>
             </div>
           )}
 
-          <div className="quiz-setup-card">
+          <div className="workspace-card">
             <div className="quiz-field">
-              <div className="quiz-field-label">
-                Selected PDFs ({selectedDocs.length})
+              <div className="quiz-field-header">
+                <span className="quiz-field-label">
+                  Selected Documents ({selectedDocs.length})
+                </span>
+                {selectedDocs.length === 0 && documents.length > 0 && (
+                  <button
+                    type="button"
+                    className="sidebar-mini-btn"
+                    onClick={onSelectAllDocuments}
+                  >
+                    Select All PDFs
+                  </button>
+                )}
               </div>
+
               {selectedDocs.length === 0 ? (
                 <div className="quiz-empty-docs">
-                  <span>No PDFs selected in the sidebar.</span>
-                  {documents.length > 0 && (
-                    <button
-                      type="button"
-                      className="sidebar-mini-btn"
-                      onClick={onSelectAllDocuments}
-                    >
-                      Select All PDFs
-                    </button>
-                  )}
+                  <span>Select one or more PDF documents from the sidebar to generate flashcards.</span>
                 </div>
               ) : (
                 <div className="quiz-doc-chips">
                   {selectedDocs.map((d) => (
                     <span key={d.document_id} className="quiz-doc-chip">
-                      <FileIcon size={13} /> {d.name}
+                      <FileIcon size={13} />
+                      <span>{d.name}</span>
                     </span>
                   ))}
                 </div>
@@ -234,13 +250,13 @@ export default function FlashcardPanel({
 
             <div className="quiz-config-grid">
               <div className="quiz-field">
-                <div className="quiz-field-label">Number of Flashcards</div>
-                <div className="quiz-option-row">
+                <div className="quiz-field-label">Number of Cards</div>
+                <div className="segmented-control" role="group" aria-label="Number of cards">
                   {CARD_COUNTS.map((cnt) => (
                     <button
                       key={cnt}
                       type="button"
-                      className={`quiz-pill-btn ${numCards === cnt ? "active" : ""}`}
+                      className={`segmented-btn ${numCards === cnt ? "active" : ""}`}
                       onClick={() => setNumCards(cnt)}
                     >
                       {cnt} Cards
@@ -251,12 +267,12 @@ export default function FlashcardPanel({
 
               <div className="quiz-field">
                 <div className="quiz-field-label">Difficulty</div>
-                <div className="quiz-option-row">
+                <div className="segmented-control" role="group" aria-label="Difficulty level">
                   {DIFFICULTIES.map((d) => (
                     <button
                       key={d.id}
                       type="button"
-                      className={`quiz-pill-btn ${difficulty === d.id ? "active" : ""}`}
+                      className={`segmented-btn ${difficulty === d.id ? "active" : ""}`}
                       onClick={() => setDifficulty(d.id)}
                     >
                       {d.label}
@@ -285,21 +301,25 @@ export default function FlashcardPanel({
             <div className="quiz-start-row">
               <button
                 type="button"
-                className="ask-button"
+                className="primary-cta-btn"
                 onClick={handleGenerate}
                 disabled={isGenerating || selectedDocs.length === 0}
               >
-                <SparklesIcon size={15} />
-                <span>{isGenerating ? "Generating Flashcards..." : "Generate Flashcards"}</span>
+                {isGenerating ? <LoaderIcon size={16} /> : <SparklesIcon size={16} />}
+                <span>{isGenerating ? "Generating Flashcards…" : "Generate Flashcards"}</span>
               </button>
             </div>
           </div>
 
           <div className="quiz-history-section">
-            <h3 className="quiz-section-heading"><BookOpenIcon size={16} /> Flashcard History ({history.length})</h3>
+            <h2 className="quiz-section-heading">
+              <BookOpenIcon size={16} />
+              <span>Saved Flashcard Sets ({history.length})</span>
+            </h2>
+
             {history.length === 0 ? (
               <div className="quiz-history-empty">
-                No flashcard sets generated yet. Configure options above and click Generate Flashcards.
+                No flashcard sets generated yet. Configure your deck above and click Generate Flashcards.
               </div>
             ) : (
               <div className="quiz-history-grid">
@@ -314,25 +334,28 @@ export default function FlashcardPanel({
                       </span>
                     </div>
                     <div className="quiz-history-meta">
-                      {item.card_count} cards · {item.difficulty} · {(item.document_names || []).join(", ")}
+                      {item.card_count} cards · {item.difficulty} ·{" "}
+                      {(item.document_names || []).join(", ")}
                     </div>
                     <div className="quiz-history-meta">
-                      ✅ {item.stats?.know_it_count ?? 0} Know It · 🔁 {item.stats?.need_practice_count ?? 0} Need Practice
+                      {item.stats?.know_it_count ?? 0} known · {item.stats?.need_practice_count ?? 0} need practice
                     </div>
                     <div className="quiz-history-actions">
                       <button
                         type="button"
-                        className="sidebar-mini-btn"
+                        className="secondary-btn compact"
                         onClick={() => handleOpenSet(item.id)}
                       >
-                        Study / Resume
+                        Continue Learning
                       </button>
                       <button
                         type="button"
-                        className="sidebar-mini-btn"
+                        className="icon-danger-btn"
                         onClick={() => handleDeleteSet(item.id)}
+                        title="Delete flashcard set"
+                        aria-label={`Delete ${item.title}`}
                       >
-                        Delete
+                        <TrashIcon size={14} />
                       </button>
                     </div>
                   </div>
@@ -368,8 +391,8 @@ export default function FlashcardPanel({
     const allCitations = (activeSet.cards || []).map((c) => c.citation).filter(Boolean);
 
     return (
-      <section className="quiz-panel" aria-label="Flashcard study session">
-        <div className="quiz-container">
+      <section className="workspace-scroll-panel" aria-label="Flashcard study session">
+        <div className="quiz-container animate-fade-in">
           <div className="quiz-attempt-topbar">
             <div>
               <h2 className="quiz-title">{activeSet.title}</h2>
@@ -378,47 +401,28 @@ export default function FlashcardPanel({
               </div>
             </div>
             <div className="quiz-attempt-actions">
-              <button type="button" className="sidebar-mini-btn" onClick={handleShuffle}>
-                <ShuffleIcon size={12} /> Shuffle
+              <button type="button" className="secondary-btn compact" onClick={handleShuffle}>
+                <ShuffleIcon size={13} />
+                <span>Shuffle</span>
               </button>
-              <button type="button" className="sidebar-mini-btn" onClick={handleRestartSession}>
-                <RotateCcwIcon size={12} /> Restart
+              <button type="button" className="secondary-btn compact" onClick={handleRestartSession}>
+                <RotateCcwIcon size={13} />
+                <span>Restart</span>
               </button>
-              <button type="button" className="clear-chat-btn" onClick={() => setView("setup")}>
-                ← Back
+              <button type="button" className="secondary-btn compact" onClick={() => setView("setup")}>
+                <ChevronLeftIcon size={13} />
+                <span>All Sets</span>
               </button>
             </div>
           </div>
 
-          {/* Learning Progress Dashboard */}
-          <div className="quiz-stats-grid">
-            <div className="quiz-stat-card highlight">
-              <div className="quiz-stat-value">{stats.completion_percentage}%</div>
-              <div className="quiz-stat-label">Completed</div>
-            </div>
-            <div className="quiz-stat-card">
-              <div className="quiz-stat-value">{stats.total_cards}</div>
-              <div className="quiz-stat-label">Total Cards</div>
-            </div>
-            <div className="quiz-stat-card success">
-              <div className="quiz-stat-value">{stats.know_it_count}</div>
-              <div className="quiz-stat-label">Know It</div>
-            </div>
-            <div className="quiz-stat-card warning">
-              <div className="quiz-stat-value">{stats.need_practice_count}</div>
-              <div className="quiz-stat-label">Need Practice</div>
-            </div>
-            <div className="quiz-stat-card">
-              <div className="quiz-stat-value">{stats.remaining_count}</div>
-              <div className="quiz-stat-label">Remaining</div>
-            </div>
-          </div>
+          <LearningProgress stats={stats} />
 
           <div className="fc-mode-bar">
-            <div className="quiz-option-row">
+            <div className="segmented-control">
               <button
                 type="button"
-                className={`quiz-pill-btn ${!practiceOnly ? "active" : ""}`}
+                className={`segmented-btn ${!practiceOnly ? "active" : ""}`}
                 onClick={() => {
                   setPracticeOnly(false);
                   setCurrentIdx(0);
@@ -429,7 +433,7 @@ export default function FlashcardPanel({
               </button>
               <button
                 type="button"
-                className={`quiz-pill-btn ${practiceOnly ? "active" : ""}`}
+                className={`segmented-btn ${practiceOnly ? "active" : ""}`}
                 disabled={stats.need_practice_count === 0}
                 onClick={() => {
                   setPracticeOnly(true);
@@ -437,9 +441,10 @@ export default function FlashcardPanel({
                   setIsFlipped(false);
                 }}
               >
-                🔁 Need Practice Only ({stats.need_practice_count})
+                Need Practice ({stats.need_practice_count})
               </button>
             </div>
+
             {visibleCards.length > 0 && (
               <span className="fc-counter">
                 Card {safeIdx + 1} of {visibleCards.length}
@@ -449,107 +454,74 @@ export default function FlashcardPanel({
 
           {error && (
             <div className="quiz-error-banner" role="alert">
-              ⚠️ {error}
+              <AlertIcon size={15} />
+              <span>{error}</span>
             </div>
           )}
 
           {!currentCard ? (
             <div className="quiz-history-empty">
               {practiceOnly
-                ? "No cards marked Need Practice! Switch back to All Cards to continue."
+                ? "No cards marked Need Practice. Switch back to All Cards to continue."
                 : "No flashcards available in this set."}
             </div>
           ) : (
             <>
-              {/* 3D Flip Card */}
-              <div
-                className={`fc-scene ${isFlipped ? "is-flipped" : ""}`}
-                onClick={() => setIsFlipped((f) => !f)}
-                onKeyDown={(e) => {
-                  if (e.key === " " || e.key === "Enter") {
-                    e.preventDefault();
-                    setIsFlipped((f) => !f);
-                  }
-                }}
-                role="button"
-                tabIndex={0}
-                aria-label={isFlipped ? "Flashcard back, click to flip" : "Flashcard front, click to flip"}
-              >
-                <div className="fc-card">
-                  <div className="fc-face fc-front">
-                    <div className="fc-card-header">
-                      <span className="quiz-type-badge">{currentCard.topic}</span>
-                      <span className="fc-side-label">FRONT · Click to flip</span>
-                    </div>
-                    <div className="fc-card-body">{currentCard.front}</div>
-                    <div className="fc-card-footer">
-                      {currentStatus === "know_it" && <span className="fc-badge-know"><CheckIcon size={13} /> Marked: Know It</span>}
-                      {currentStatus === "need_practice" && <span className="fc-badge-practice"><RotateCcwIcon size={13} /> Marked: Need Practice</span>}
-                    </div>
-                  </div>
+              <Flashcard
+                card={currentCard}
+                status={currentStatus}
+                isFlipped={isFlipped}
+                onFlip={() => setIsFlipped((f) => !f)}
+                onCitationClick={onCitationClick}
+                allCitations={allCitations}
+              />
 
-                  <div className="fc-face fc-back">
-                    <div className="fc-card-header">
-                      <span className="quiz-type-badge">{currentCard.topic}</span>
-                      <span className="fc-side-label">BACK · Answer</span>
-                    </div>
-                    <div className="fc-card-body fc-back-body">{currentCard.back}</div>
-                    <div className="fc-card-footer" onClick={(e) => e.stopPropagation()}>
-                      {currentCard.citation && (
-                        <button
-                          type="button"
-                          className="quiz-citation-btn"
-                          onClick={() => onCitationClick(currentCard.citation, allCitations)}
-                        >
-                          <FileIcon size={13} /> {currentCard.document} · Page {currentCard.page} (Open PDF)
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Study Controls */}
               <div className="fc-controls-row">
                 <button
                   type="button"
-                  className="clear-chat-btn"
+                  className="secondary-btn"
                   disabled={safeIdx === 0}
                   onClick={() => {
                     setCurrentIdx((i) => Math.max(0, i - 1));
                     setIsFlipped(false);
                   }}
                 >
-                  ← Previous
+                  <ChevronLeftIcon size={14} />
+                  <span>Previous</span>
                 </button>
 
                 <div className="fc-mark-buttons">
                   <button
                     type="button"
-                    className={`fc-mark-btn practice ${currentStatus === "need_practice" ? "active" : ""}`}
+                    className={`fc-mark-btn practice ${
+                      currentStatus === "need_practice" ? "active" : ""
+                    }`}
                     onClick={() => handleMarkCard(currentCard.id, "need_practice")}
                   >
-                    <RotateCcwIcon size={14} /> Need Practice
+                    <RotateCcwIcon size={14} />
+                    <span>Need Practice</span>
                   </button>
                   <button
                     type="button"
                     className={`fc-mark-btn know ${currentStatus === "know_it" ? "active" : ""}`}
                     onClick={() => handleMarkCard(currentCard.id, "know_it")}
                   >
-                    <CheckIcon size={14} /> Know It
+                    <CheckIcon size={14} />
+                    <span>Know It</span>
                   </button>
                 </div>
 
                 <button
                   type="button"
-                  className="new-chat-btn"
+                  className="secondary-btn"
                   disabled={safeIdx >= visibleCards.length - 1}
                   onClick={() => {
                     setCurrentIdx((i) => Math.min(visibleCards.length - 1, i + 1));
                     setIsFlipped(false);
                   }}
                 >
-                  Next →
+                  <span>Next</span>
+                  <ChevronRightIcon size={14} />
                 </button>
               </div>
             </>
