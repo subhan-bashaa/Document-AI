@@ -43,6 +43,12 @@ class Config:
         os.path.join(os.path.dirname(__file__), "vectorstore", "chroma_db")
     )
 
+    # ── SQLite Conversation Store ────────────────────────────────────────────
+    CONVERSATIONS_DB_PATH: str = os.getenv(
+        "CONVERSATIONS_DB_PATH",
+        os.path.join(os.path.dirname(__file__), "vectorstore", "conversations.db")
+    )
+
     # ── RAG Settings ─────────────────────────────────────────────────────────
     TOP_K_RESULTS: int = int(os.getenv("TOP_K_RESULTS", "5"))
     CHUNK_SIZE: int = int(os.getenv("CHUNK_SIZE", "1000"))

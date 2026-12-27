@@ -11,17 +11,18 @@
 # Phase 8: Chunks are embedded (Phase 7) and indexed into ChromaDB.
 #          indexed_chunks count is returned; list endpoint shows chunk counts.
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 import os
 from werkzeug.utils import secure_filename
 
 import google.generativeai as genai
 from config import config
-from utils.file_utils import validate_pdf_upload
+from utils.file_utils import validate_pdf_upload, compute_document_id, resolve_safe_pdf_path, get_uploaded_at_iso
+from utils.conversations import remove_document_from_all_conversations
 from rag.loader      import load_pdf, get_page_count        # Phase 5
 from rag.chunker     import chunk_pages                     # Phase 6
 from rag.embeddings  import generate_embeddings             # Phase 7
-from rag.vectorstore import add_chunks, get_collection_stats, get_collection, delete_document_chunks  # Phase 8
+from rag.vectorstore import add_chunks, get_collection_stats, get_document_chunks, delete_document_chunks  # Phase 8
 
 documents_bp = Blueprint("documents", __name__)
 
@@ -56,10 +57,12 @@ def list_documents():
                 pages = get_page_count(filepath)
 
                 documents.append({
-                    "name":    filename,
-                    "size_mb": round(file_size_bytes / (1024 * 1024), 2),
-                    "pages":   pages,
-                    "status":  "ready",
+                    "document_id": compute_document_id(filepath),
+                    "name":        filename,
+                    "size_mb":     round(file_size_bytes / (1024 * 1024), 2),
+                    "pages":       pages,
+                    "uploaded_at": get_uploaded_at_iso(filepath),
+                    "status":      "ready",
                 })
 
         # Phase 8: append total indexed chunk count from ChromaDB
@@ -84,6 +87,29 @@ def list_documents():
         }), 500
 
 
+# ── GET /api/documents/<document_ref>/file ──────────────────────────────────
+
+@documents_bp.route("/documents/<path:document_ref>/file", methods=["GET"])
+def get_document_file(document_ref):
+    """
+    Serve an uploaded PDF inline for the frontend PDF viewer.
+    Supports either stable document_id or filename, with strict path-traversal checks.
+    """
+    file_path, filename = resolve_safe_pdf_path(config.UPLOAD_FOLDER, document_ref)
+    if not file_path or not filename:
+        return jsonify({
+            "error": "Document not found or invalid document reference.",
+            "status": "error"
+        }), 404
+
+    return send_file(
+        file_path,
+        mimetype="application/pdf",
+        as_attachment=False,
+        download_name=filename,
+    )
+
+
 # ── DELETE /api/documents/<filename> ─────────────────────────────────────────
 
 @documents_bp.route("/documents/<path:document_name>", methods=["DELETE"])
@@ -92,21 +118,20 @@ def delete_document(document_name):
     if not document_name or document_name.strip() == "":
         return jsonify({"error": "Document name is required.", "status": "error"}), 400
 
-    safe_name = secure_filename(document_name)
-    if not safe_name or not safe_name.lower().endswith(".pdf"):
-        return jsonify({"error": "Only PDF files can be deleted.", "status": "error"}), 400
-
-    file_path = os.path.join(config.UPLOAD_FOLDER, safe_name)
-    if not os.path.exists(file_path):
-        return jsonify({"error": f"Document '{safe_name}' was not found.", "status": "error"}), 404
+    file_path, resolved_name = resolve_safe_pdf_path(config.UPLOAD_FOLDER, document_name)
+    if not file_path or not resolved_name:
+        return jsonify({"error": f"Document '{document_name}' was not found.", "status": "error"}), 404
 
     try:
+        doc_id = compute_document_id(file_path)
         os.remove(file_path)
-        deleted_chunks = delete_document_chunks(safe_name)
+        deleted_chunks = delete_document_chunks(resolved_name, document_id=doc_id)
+        remove_document_from_all_conversations(doc_id)
         return jsonify({
             "status": "success",
-            "message": f"Deleted '{safe_name}'",
+            "message": f"Deleted '{resolved_name}'",
             "deleted_chunks": deleted_chunks,
+            "document_id": doc_id,
         }), 200
     except Exception as e:
         print(f"[ERROR] delete_document failed: {e}")
@@ -192,9 +217,11 @@ def upload_document():
             "status": "error"
         }), 500
 
-    # ── Step 6: Get file size after saving ────────────────────────────────────
+    # ── Step 6: Get file size, timestamp & stable document_id after saving ──
     file_size_bytes = os.path.getsize(save_path)
     file_size_mb    = round(file_size_bytes / (1024 * 1024), 2)
+    document_id     = compute_document_id(save_path)
+    uploaded_at     = get_uploaded_at_iso(save_path)
 
     # ── Step 7 (Phase 5): Extract text from the PDF ───────────────────────────
     # We extract text immediately after saving so we know the page count.
@@ -227,7 +254,7 @@ def upload_document():
 
     if pages_data:
         try:
-            chunks      = chunk_pages(pages_data, config.CHUNK_SIZE, config.CHUNK_OVERLAP)
+            chunks      = chunk_pages(pages_data, config.CHUNK_SIZE, config.CHUNK_OVERLAP, document_id=document_id)
             chunk_count = len(chunks)
             print(f"[INFO] Chunked '{safe_name}': {chunk_count} chunks created.")
 
@@ -244,6 +271,8 @@ def upload_document():
 
     if chunks:
         try:
+            # Remove any stale chunks for this filename before upserting new ones
+            delete_document_chunks(safe_name)
             print(f"[INFO] Generating embeddings for {chunk_count} chunks...")
             embeddings = generate_embeddings([c["text"] for c in chunks])
             indexed_chunks = add_chunks(chunks, embeddings)
@@ -261,14 +290,16 @@ def upload_document():
         "status":  "success",
         "message": f"'{safe_name}' uploaded, extracted, chunked, and indexed successfully.",
         "document": {
-            "name":           safe_name,
-            "size_mb":        file_size_mb,
-            "path":           f"documents/{safe_name}",  # relative only
-            "pages":          page_count,       # total pages in PDF
-            "pages_extracted":pages_extracted,  # non-empty pages with text
-            "chunks":         chunk_count,       # chunks created by chunker
-            "indexed_chunks": indexed_chunks,    # chunks stored in ChromaDB
-            "status":         "indexed" if indexed_chunks > 0 else "ready",
+            "document_id":     document_id,
+            "name":            safe_name,
+            "size_mb":         file_size_mb,
+            "path":            f"documents/{safe_name}",  # relative only
+            "pages":           page_count,       # total pages in PDF
+            "pages_extracted": pages_extracted,  # non-empty pages with text
+            "chunks":          chunk_count,       # chunks created by chunker
+            "indexed_chunks":  indexed_chunks,    # chunks stored in ChromaDB
+            "uploaded_at":     uploaded_at,
+            "status":          "indexed" if indexed_chunks > 0 else "ready",
         }
     }
 
@@ -301,12 +332,7 @@ def summarize_document(document_id):
 
     try:
         # ── Step 1: Retrieve all chunks for this document from ChromaDB ───────
-        collection = get_collection()
-
-        results = collection.get(
-            where={"source": document_id},
-            include=["documents", "metadatas"],
-        )
+        results = get_document_chunks(document_id)
 
         if not results or not results.get("documents"):
             return jsonify({

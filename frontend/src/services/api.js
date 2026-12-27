@@ -111,18 +111,145 @@ export async function deleteDocument(documentName) {
 
 /**
  * Send a user question to the RAG pipeline.
- * The backend will retrieve relevant chunks and ask Gemini.
- *
- * Phase 9–11 implementation.
+ * Supports single/multi-document filtering and conversation persistence.
  *
  * @param {string} question - The user's question
- * @returns {Promise<{answer: string, sources: Array}>}
+ * @param {object} [options] - Optional { conversationId, documentIds, sourceFilter }
+ * @returns {Promise<{answer: string, sources: Array, citations: Array}>}
  */
-export async function askQuestion(question) {
+export async function askQuestion(question, options = {}) {
+  const payload = { question };
+  if (options.conversationId) {
+    payload.conversation_id = options.conversationId;
+  }
+  if (Array.isArray(options.documentIds)) {
+    payload.document_ids = options.documentIds;
+  }
+  if (options.sourceFilter) {
+    payload.source_filter = options.sourceFilter;
+  }
   return apiFetch("/chat", {
     method: "POST",
-    body: JSON.stringify({ question }),
+    body: JSON.stringify(payload),
   });
+}
+
+// ─── Conversation APIs ──────────────────────────────────────────────────────
+
+export async function getConversations() {
+  return apiFetch("/conversations");
+}
+
+export async function createConversation(title = "New Conversation", documentIds = []) {
+  return apiFetch("/conversations", {
+    method: "POST",
+    body: JSON.stringify({ title, document_ids: documentIds }),
+  });
+}
+
+export async function getConversation(conversationId) {
+  return apiFetch(`/conversations/${encodeURIComponent(conversationId)}`);
+}
+
+export async function updateConversationDocuments(conversationId, documentIds) {
+  return apiFetch(`/conversations/${encodeURIComponent(conversationId)}/documents`, {
+    method: "PATCH",
+    body: JSON.stringify({ document_ids: documentIds }),
+  });
+}
+
+export async function deleteConversation(conversationId) {
+  return apiFetch(`/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "DELETE",
+  });
+}
+
+// ─── AI Quiz APIs ───────────────────────────────────────────────────────────
+
+export async function generateQuiz({
+  documentIds,
+  numQuestions = 5,
+  difficulty = "medium",
+  questionTypes = ["mcq", "true_false", "short_answer"],
+  conversationId = null,
+}) {
+  return apiFetch("/quizzes/generate", {
+    method: "POST",
+    body: JSON.stringify({
+      document_ids:    documentIds,
+      num_questions:   numQuestions,
+      difficulty,
+      question_types:  questionTypes,
+      conversation_id: conversationId,
+    }),
+  });
+}
+
+export async function getQuizzes() {
+  return apiFetch("/quizzes");
+}
+
+export async function getQuiz(quizId) {
+  return apiFetch(`/quizzes/${encodeURIComponent(quizId)}`);
+}
+
+export async function submitQuiz(quizId, answers) {
+  return apiFetch(`/quizzes/${encodeURIComponent(quizId)}/submit`, {
+    method: "POST",
+    body: JSON.stringify({ answers }),
+  });
+}
+
+// ─── AI Flashcard APIs ──────────────────────────────────────────────────────
+
+export async function generateFlashcards({
+  documentIds,
+  numCards = 10,
+  difficulty = "medium",
+  contentType = "mixed",
+  conversationId = null,
+}) {
+  return apiFetch("/flashcards/generate", {
+    method: "POST",
+    body: JSON.stringify({
+      document_ids:    documentIds,
+      num_cards:       numCards,
+      difficulty,
+      content_type:    contentType,
+      conversation_id: conversationId,
+    }),
+  });
+}
+
+export async function getFlashcardSets() {
+  return apiFetch("/flashcards");
+}
+
+export async function getFlashcardSet(setId) {
+  return apiFetch(`/flashcards/${encodeURIComponent(setId)}`);
+}
+
+export async function updateFlashcardProgress(setId, { progress = {}, reset = false }) {
+  return apiFetch(`/flashcards/${encodeURIComponent(setId)}/progress`, {
+    method: "PATCH",
+    body: JSON.stringify({ progress, reset }),
+  });
+}
+
+export async function deleteFlashcardSet(setId) {
+  return apiFetch(`/flashcards/${encodeURIComponent(setId)}`, {
+    method: "DELETE",
+  });
+}
+
+/**
+ * Build the URL to view/stream an uploaded PDF in the browser.
+ *
+ * @param {string} documentRef - Stable document_id or filename
+ * @returns {string}
+ */
+export function getDocumentFileUrl(documentRef) {
+  return `${API_BASE_URL}/documents/${encodeURIComponent(documentRef)}/file`;
 }
 
 /**
@@ -134,7 +261,7 @@ export async function askQuestion(question) {
  * @returns {Promise<{summary: string, key_points: Array}>}
  */
 export async function summarizeDocument(documentId) {
-  return apiFetch(`/documents/${documentId}/summary`, {
+  return apiFetch(`/documents/${encodeURIComponent(documentId)}/summary`, {
     method: "POST",
   });
 }

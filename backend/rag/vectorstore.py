@@ -35,11 +35,17 @@
 #   pass embeddings manually. This keeps Phase 7 as the single source of
 #   truth for our embedding model. ChromaDB then stores them as-is.
 
+import hashlib
 from typing import Optional
 import chromadb
 from chromadb.config import Settings
 
 from config import config
+
+
+def _fallback_document_id(source: str) -> str:
+    """Deterministic fallback document_id for legacy chunks without document_id metadata."""
+    return f"doc_{hashlib.sha256(source.encode('utf-8')).hexdigest()[:16]}"
 
 # ── Collection configuration ───────────────────────────────────────────────────
 
@@ -134,9 +140,18 @@ def add_chunks(chunks: list[dict], embeddings: list[list[float]]) -> int:
     #   embeddings → the precomputed vectors
     #   documents  → the raw text (returned in query results)
     #   metadatas  → dict of filterable metadata per chunk
-    ids        = [c["chunk_id"] for c in chunks]
-    documents  = [c["text"]     for c in chunks]
-    metadatas  = [{"source": c["source"], "page": c["page"]} for c in chunks]
+    ids       = [c["chunk_id"] for c in chunks]
+    documents = [c["text"]     for c in chunks]
+    metadatas = [
+        {
+            "document_id": c.get("document_id") or _fallback_document_id(c["source"]),
+            "source":      c["source"],
+            "page":        int(c["page"]),
+            "chunk_id":    c["chunk_id"],
+            "chunk_index": int(c.get("chunk_index", 0)),
+        }
+        for c in chunks
+    ]
 
     collection.upsert(
         ids=ids,
@@ -151,85 +166,151 @@ def add_chunks(chunks: list[dict], embeddings: list[list[float]]) -> int:
     return len(chunks)
 
 
-def query_chunks(query_embedding: list[float], top_k: int = 5,
-                 source_filter: Optional[str] = None) -> list[dict]:
+def _unpack_query_results(results: dict) -> list[dict]:
+    """Unpack ChromaDB query results into normalized chunk dicts."""
+    output = []
+    docs = results.get("documents") or [[]]
+    metas = results.get("metadatas") or [[]]
+    dists = results.get("distances") or [[]]
+    result_ids = (results.get("ids") or [[]])[0]
+
+    for idx, (text, meta, dist) in enumerate(zip(docs[0], metas[0], dists[0])):
+        meta = meta or {}
+        source = meta.get("source", "unknown")
+        raw_id = result_ids[idx] if idx < len(result_ids) else f"{source}_chunk_{idx}"
+        output.append({
+            "text":        text,
+            "source":      source,
+            "document_id": meta.get("document_id") or _fallback_document_id(source),
+            "page":        int(meta.get("page", 0) or 0),
+            "chunk_id":    meta.get("chunk_id") or raw_id,
+            "chunk_index": int(meta.get("chunk_index", 0) or 0),
+            "distance":    round(dist, 4),
+        })
+    return output
+
+
+def query_chunks(
+    query_embedding: list[float],
+    top_k: int = 5,
+    source_filter: Optional[str] = None,
+    document_ids: Optional[list[str]] = None,
+    source_filters: Optional[list[str]] = None,
+) -> list[dict]:
     """
     Find the top-k most semantically similar chunks to a query embedding.
 
-    Args:
-        query_embedding: The 768-float query vector from embeddings.py.
-        top_k:           How many results to return (default 5).
-        source_filter:   If set, only return chunks from this source filename
-                         (e.g., "college_handbook.pdf").
-
-    Returns:
-        List of result dicts, ordered by relevance (closest first):
-        [
-            {
-                "text":     "...",              ← original chunk text
-                "source":   "report.pdf",       ← filename
-                "page":     4,                  ← page number (1-based)
-                "distance": 0.23,               ← cosine distance (0=identical)
-            },
-            ...
-        ]
-        Returns an empty list if the collection is empty.
+    Supports:
+      - source_filter: single filename (legacy)
+      - document_ids / source_filters: list of selected documents for
+        balanced multi-document retrieval with global relevance ranking.
     """
     collection = get_collection()
+    total_count = collection.count()
 
-    if collection.count() == 0:
+    if total_count == 0:
         print("[WARN] query_chunks called but collection is empty. "
               "Upload and index a document first.")
         return []
 
-    # Build optional where-filter for source-specific search
+    # ── Multi-document balanced retrieval ─────────────────────────────────────
+    if document_ids is not None or source_filters is not None:
+        doc_list = document_ids or []
+        src_list = source_filters or []
+        target_count = max(len(doc_list), len(src_list))
+
+        if target_count == 0:
+            return []
+
+        per_doc_k = min(max(3, top_k), total_count)
+        merged = []
+        seen_keys = set()
+
+        for i in range(target_count):
+            doc_id = doc_list[i] if i < len(doc_list) else None
+            src_name = src_list[i] if i < len(src_list) else None
+
+            if doc_id and src_name:
+                where = {"$or": [{"document_id": doc_id}, {"source": src_name}]}
+            elif doc_id:
+                where = {"document_id": doc_id}
+            elif src_name:
+                where = {"source": src_name}
+            else:
+                continue
+
+            try:
+                results = collection.query(
+                    query_embeddings=[query_embedding],
+                    n_results=per_doc_k,
+                    where=where,
+                    include=["documents", "metadatas", "distances"],
+                )
+                for chunk in _unpack_query_results(results):
+                    key = (chunk["source"], chunk["page"], chunk["chunk_index"], chunk["chunk_id"])
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        merged.append(chunk)
+            except Exception as exc:
+                print(f"[WARN] Multi-doc query failed for doc_id={doc_id}, source={src_name}: {exc}")
+
+        # Sort globally by cosine distance (lowest distance = highest relevance)
+        merged.sort(key=lambda c: c["distance"])
+        max_results = min(max(top_k, target_count * 2), 12)
+        return merged[:max_results]
+
+    # ── Single-document or global retrieval (legacy path) ─────────────────────
     where = {"source": source_filter} if source_filter else None
 
     results = collection.query(
         query_embeddings=[query_embedding],
-        n_results=min(top_k, collection.count()),   # can't request more than exist
+        n_results=min(top_k, total_count),
         where=where,
         include=["documents", "metadatas", "distances"],
     )
 
-    # Unpack the nested lists ChromaDB returns
-    # results["documents"][0]  → list of text strings for query 0
-    # results["metadatas"][0]  → list of metadata dicts for query 0
-    # results["distances"][0]  → list of cosine distances for query 0
-    output = []
-    for text, meta, dist in zip(
-        results["documents"][0],
-        results["metadatas"][0],
-        results["distances"][0],
-    ):
-        output.append({
-            "text":     text,
-            "source":   meta.get("source", "unknown"),
-            "page":     meta.get("page",   0),
-            "distance": round(dist, 4),
-        })
-
-    return output
+    return _unpack_query_results(results)
 
 
-def delete_document_chunks(source: str) -> int:
+def get_document_chunks(document_ref: str) -> dict:
+    """
+    Fetch all chunks for a document by either stable document_id or source filename.
+    Handles both newly indexed records and legacy ChromaDB records.
+    """
+    collection = get_collection()
+    if document_ref.startswith("doc_"):
+        results = collection.get(
+            where={"document_id": document_ref},
+            include=["documents", "metadatas"],
+        )
+        if results and results.get("documents"):
+            return results
+
+    return collection.get(
+        where={"source": document_ref},
+        include=["documents", "metadatas"],
+    )
+
+
+def delete_document_chunks(source: str, document_id: Optional[str] = None) -> int:
     """
     Delete all chunks belonging to a specific document from ChromaDB.
 
     Useful when a document is deleted from the system or needs to be re-indexed.
 
     Args:
-        source: The filename of the document (e.g., "college_handbook.pdf").
+        source:      The filename of the document (e.g., "college_handbook.pdf").
+        document_id: Optional stable document ID.
 
     Returns:
-        Number of chunks deleted (approximate — ChromaDB doesn't return
-        an exact count from .delete()).
+        Number of chunks deleted.
     """
     collection = get_collection()
 
-    # Count before so we can report how many were removed
     before = collection.count()
 
+    if document_id:
+        collection.delete(where={"document_id": document_id})
     collection.delete(where={"source": source})
 
     after = collection.count()

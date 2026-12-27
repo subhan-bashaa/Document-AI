@@ -13,6 +13,13 @@ from flask import Blueprint, jsonify, request
 from rag.retriever import retrieve_relevant_chunks   # Phase 9
 from rag.generator import generate_answer            # Phases 10 & 11
 from config        import config
+from utils.file_utils import validate_document_ids
+from utils.conversations import (
+    get_conversation,
+    update_conversation_documents,
+    update_conversation_title,
+    add_message,
+)
 
 chat_bp = Blueprint("chat", __name__)
 
@@ -66,16 +73,60 @@ def chat():
             "status": "error"
         }), 400
 
-    # Optional: restrict search to a specific document
+    # Optional: restrict search to a specific document (legacy) or document_ids / conversation_id
     source_filter = data.get("source_filter", None)
+    conversation_id = data.get("conversation_id", None)
+    has_document_ids_param = "document_ids" in data and data.get("document_ids") is not None
+    requested_doc_ids = data.get("document_ids", None)
+    provider_override = data.get("provider", None)
+    if provider_override not in (None, "groq", "gemini"):
+        provider_override = None
+
+    conv = None
+    active_doc_ids = None
+    resolved_docs = []
+
+    if conversation_id:
+        conv = get_conversation(conversation_id)
+        if not conv:
+            return jsonify({
+                "error":  f"Conversation '{conversation_id}' not found.",
+                "status": "error",
+            }), 404
+        active_doc_ids = requested_doc_ids if has_document_ids_param else conv["selected_document_ids"]
+    elif has_document_ids_param:
+        active_doc_ids = requested_doc_ids
+
+    if active_doc_ids is not None:
+        valid, resolved_docs, err = validate_document_ids(config.UPLOAD_FOLDER, active_doc_ids)
+        if not valid:
+            return jsonify({"error": err, "status": "error"}), 400
+        if not resolved_docs:
+            return jsonify({
+                "error":  "Please select at least one document to ask a question.",
+                "status": "error",
+            }), 400
+        if conv and has_document_ids_param:
+            update_conversation_documents(
+                conversation_id,
+                [d["document_id"] for d in resolved_docs],
+            )
 
     # ── Step 3: Phase 9 — Retrieve relevant chunks from ChromaDB ─────────────
     try:
-        chunks = retrieve_relevant_chunks(
-            query=question,
-            top_k=config.TOP_K_RESULTS,
-            source_filter=source_filter,
-        )
+        if resolved_docs:
+            chunks = retrieve_relevant_chunks(
+                query=question,
+                top_k=config.TOP_K_RESULTS,
+                document_ids=[d["document_id"] for d in resolved_docs],
+                source_filters=[d["name"] for d in resolved_docs],
+            )
+        else:
+            chunks = retrieve_relevant_chunks(
+                query=question,
+                top_k=config.TOP_K_RESULTS,
+                source_filter=source_filter,
+            )
     except Exception as e:
         print(f"[ERROR] Retrieval failed: {e}")
         return jsonify({
@@ -83,11 +134,12 @@ def chat():
             "status": "error"
         }), 503
 
-    # ── Step 4: Phases 10 & 11 — Generate answer with Gemini ─────────────────
+    # ── Step 4: Phases 10 & 11 — Generate answer with LLM ────────────────────
     try:
         result = generate_answer(
             question=question,
             context_chunks=chunks,
+            provider_override=provider_override,
         )
     except Exception as e:
         print(f"[ERROR] Generation failed: {e}")
@@ -96,9 +148,46 @@ def chat():
             "status": "error"
         }), 500
 
-    # ── Step 5: Return the grounded answer and sources ────────────────────────
-    return jsonify({
-        "answer":  result["answer"],
-        "sources": result["sources"],
-        "status":  "success",
-    }), 200
+    # ── Step 5: Persist messages if conversation_id is provided ──────────────
+    persisted_doc_ids = [d["document_id"] for d in resolved_docs]
+    conv_title = conv["title"] if conv else None
+    if conv:
+        try:
+            add_message(
+                conversation_id=conversation_id,
+                role="user",
+                content=question,
+                active_document_ids=persisted_doc_ids,
+            )
+            add_message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content=result["answer"],
+                citations=result.get("citations", []),
+                sources=result["sources"],
+                active_document_ids=persisted_doc_ids,
+                provider=result.get("provider", "unknown"),
+                has_reliable_sources=result.get("has_reliable_sources", bool(result["sources"])),
+            )
+            if conv["title"] == "New Conversation" and conv.get("message_count", 0) == 0:
+                auto_title = question[:60] + ("..." if len(question) > 60 else "")
+                update_conversation_title(conversation_id, auto_title)
+                conv_title = auto_title
+        except Exception as db_err:
+            print(f"[WARN] Failed to persist conversation messages: {db_err}")
+
+    # ── Step 6: Return the grounded answer, sources, and citations ───────────
+    response_payload = {
+        "answer":               result["answer"],
+        "sources":              result["sources"],
+        "citations":            result.get("citations", []),
+        "has_reliable_sources": result.get("has_reliable_sources", bool(result["sources"])),
+        "provider":             result.get("provider", "unknown"),
+        "status":               "success",
+    }
+    if conv:
+        response_payload["conversation_id"] = conversation_id
+        response_payload["conversation_title"] = conv_title
+        response_payload["selected_document_ids"] = persisted_doc_ids
+
+    return jsonify(response_payload), 200

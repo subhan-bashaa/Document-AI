@@ -36,10 +36,16 @@ CORS(app, resources={r"/api/*": {"origins": "*"}})
 from routes.health import health_bp
 from routes.documents import documents_bp
 from routes.chat import chat_bp
+from routes.conversations import conversations_bp
+from routes.quizzes import quizzes_bp
+from routes.flashcards import flashcards_bp
 
-app.register_blueprint(health_bp,    url_prefix="/api")
-app.register_blueprint(documents_bp, url_prefix="/api")
-app.register_blueprint(chat_bp,      url_prefix="/api")
+app.register_blueprint(health_bp,        url_prefix="/api")
+app.register_blueprint(documents_bp,     url_prefix="/api")
+app.register_blueprint(chat_bp,          url_prefix="/api")
+app.register_blueprint(conversations_bp, url_prefix="/api")
+app.register_blueprint(quizzes_bp,       url_prefix="/api")
+app.register_blueprint(flashcards_bp,    url_prefix="/api")
 
 
 # ── Global Error Handlers ─────────────────────────────────────────────────────

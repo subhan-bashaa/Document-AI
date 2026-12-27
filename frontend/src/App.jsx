@@ -8,14 +8,31 @@
 //   - getDocuments() called on mount to restore persisted documents
 
 import { useState, useEffect, useRef } from "react";
-import { checkHealth, uploadDocument, deleteDocument, askQuestion, summarizeDocument } from "./services/api";
+import {
+  checkHealth,
+  getDocuments,
+  uploadDocument,
+  deleteDocument,
+  askQuestion,
+  summarizeDocument,
+  getConversations,
+  createConversation,
+  getConversation,
+  updateConversationDocuments,
+  deleteConversation,
+} from "./services/api";
 
-import Header   from "./components/Header";
-import Sidebar  from "./components/Sidebar";
-import ChatArea from "./components/ChatArea";
+import Header         from "./components/Header";
+import Sidebar        from "./components/Sidebar";
+import ChatArea       from "./components/ChatArea";
+import QuizPanel      from "./components/QuizPanel";
+import FlashcardPanel from "./components/FlashcardPanel";
+import PdfViewerModal from "./components/PdfViewerModal";
 
 import "./App.css";
 import "./components/components.css";
+
+const ACTIVE_CONV_STORAGE_KEY = "documind_active_conversation_id";
 
 export default function App() {
 
@@ -23,31 +40,82 @@ export default function App() {
   const [backendStatus, setBackendStatus] = useState("checking");
 
   // ── Document state ────────────────────────────────────────────────────────
-  // Each document object: { name, size_mb, status, pages?, chunks? }
-  const [documents,      setDocuments]      = useState([]);
-  const [activeDocument, setActiveDocument] = useState(null);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [documents,           setDocuments]           = useState([]);
+  const [selectedDocumentIds, setSelectedDocumentIds] = useState([]);
+  const [activeDocument,      setActiveDocument]      = useState(null);
+  const [mobileSidebarOpen,   setMobileSidebarOpen]   = useState(false);
 
   // ── Upload state ──────────────────────────────────────────────────────────
-  // isUploading: true while the file is being POSTed to the backend
-  // uploadError: holds any error message from the server (shown in Sidebar)
   const [isUploading, setIsUploading] = useState(false);
-  const [uploadError,  setUploadError] = useState(null);
+  const [uploadError, setUploadError] = useState(null);
 
-  // ── Chat state ────────────────────────────────────────────────────────────
-  const [messages,   setMessages]   = useState([]);
-  const [isLoading,  setIsLoading]  = useState(false);
-  const [inputValue, setInputValue] = useState("");
+  // ── Conversation & Chat state ─────────────────────────────────────────────
+  const [conversations,        setConversations]        = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [messages,             setMessages]             = useState([]);
+  const [isLoading,            setIsLoading]            = useState(false);
+  const [inputValue,           setInputValue]           = useState("");
 
-  // Ref to auto-scroll chat to bottom after each new message
+  // ── Workspace mode ("chat" | "quiz") ──────────────────────────────────────
+  const [activeMode, setActiveMode] = useState("chat");
+
+  // ── Citation Preview / PDF Viewer state ──────────────────────────────────
+  const [activeCitation,         setActiveCitation]         = useState(null);
+  const [activeMessageCitations, setActiveMessageCitations] = useState([]);
+
   const messagesEndRef = useRef(null);
 
-  // ── Health check on mount ───────────────────────────────────────────────
+  // ── Health check + restore documents & conversations on mount ─────────────
   useEffect(() => {
     async function init() {
       try {
         await checkHealth();
         setBackendStatus("connected");
+
+        let loadedDocs = [];
+        try {
+          const docsResponse = await getDocuments();
+          if (Array.isArray(docsResponse?.documents)) {
+            loadedDocs = docsResponse.documents;
+            setDocuments(loadedDocs);
+            if (loadedDocs.length > 0) {
+              setActiveDocument(loadedDocs[0].name);
+            }
+          }
+        } catch (docErr) {
+          console.warn("[WARN] Could not load existing documents:", docErr.message);
+        }
+
+        try {
+          const convResponse = await getConversations();
+          const convList = Array.isArray(convResponse?.conversations)
+            ? convResponse.conversations
+            : [];
+          setConversations(convList);
+
+          const savedConvId = localStorage.getItem(ACTIVE_CONV_STORAGE_KEY);
+          const targetConv =
+            convList.find((c) => c.id === savedConvId) || convList[0] || null;
+
+          if (targetConv) {
+            const detail = await getConversation(targetConv.id);
+            const conv = detail?.conversation;
+            if (conv) {
+              setActiveConversationId(conv.id);
+              setMessages(conv.messages || []);
+              setSelectedDocumentIds(conv.selected_document_ids || []);
+              localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, conv.id);
+              return;
+            }
+          }
+
+          // No existing conversation yet — default to selecting all uploaded docs
+          setSelectedDocumentIds(
+            loadedDocs.map((d) => d.document_id).filter(Boolean)
+          );
+        } catch (convErr) {
+          console.warn("[WARN] Could not load conversations:", convErr.message);
+        }
       } catch {
         setBackendStatus("disconnected");
       }
@@ -76,54 +144,84 @@ export default function App() {
     return () => mediaQuery.removeEventListener("change", handleMediaChange);
   }, []);
 
-  // ── Handle PDF Upload ─────────────────────────────────────────────────────
-  // Called by Sidebar when the user selects or drops a PDF.
-  // The file has already passed client-side checks in Sidebar.
-  async function handleUpload(file) {
-    setUploadError(null);    // Clear any previous upload error
-    setIsUploading(true);    // Disable the upload zone
-
-    // Add a temporary "loading" entry to the sidebar list immediately
-    // so the user sees something happening right away.
-    const tempDoc = {
-      name:    file.name,
-      size_mb: parseFloat((file.size / (1024 * 1024)).toFixed(2)),
-      status:  "loading",   // Yellow dot in the sidebar
-    };
-    setDocuments((prev) => {
-      // If a doc with the same name already exists, replace it (re-upload)
-      const filtered = prev.filter((d) => d.name !== file.name);
-      return [...filtered, tempDoc];
-    });
-
+  async function refreshConversationsList() {
     try {
-      // POST the file to the Flask backend
-      const response = await uploadDocument(file);
-
-      // Replace the "loading" entry with the real document data from the server
-      const uploadedDoc = {
-        ...response.document,   // contains: name, size_mb, path, status
-        status: "ready",        // Override to "ready" — upload succeeded
-      };
-
-      setDocuments((prev) =>
-        prev.map((d) => (d.name === file.name ? uploadedDoc : d))
-      );
-
-      // Auto-select the newly uploaded document
-      setActiveDocument(uploadedDoc.name);
-
-      console.log(`[INFO] Uploaded: ${uploadedDoc.name} (${uploadedDoc.size_mb} MB)`);
-
-    } catch (error) {
-      // Remove the loading entry and show the error in the upload zone
-      setDocuments((prev) => prev.filter((d) => d.name !== file.name));
-      setUploadError(error.message || "Upload failed. Please try again.");
-      console.error("[ERROR] Upload failed:", error.message);
-
-    } finally {
-      setIsUploading(false);   // Re-enable the upload zone
+      const res = await getConversations();
+      if (Array.isArray(res?.conversations)) {
+        setConversations(res.conversations);
+      }
+    } catch (err) {
+      console.warn("[WARN] Failed to refresh conversations:", err.message);
     }
+  }
+
+  async function syncSelectedDocsToConversation(nextIds) {
+    setSelectedDocumentIds(nextIds);
+    if (!activeConversationId) return;
+    try {
+      const res = await updateConversationDocuments(activeConversationId, nextIds);
+      if (res?.conversation) {
+        setConversations((prev) =>
+          prev.map((c) => (c.id === activeConversationId ? { ...c, ...res.conversation } : c))
+        );
+      }
+    } catch (err) {
+      console.error("[ERROR] Failed to update conversation documents:", err.message);
+    }
+  }
+
+  // ── Handle Single or Multiple PDF Uploads ────────────────────────────────
+  async function handleUpload(filesInput) {
+    const files = Array.isArray(filesInput) ? filesInput : [filesInput];
+    if (files.length === 0) return;
+
+    setUploadError(null);
+    setIsUploading(true);
+
+    const newlyUploadedIds = [];
+    const uploadErrors = [];
+
+    for (const file of files) {
+      const tempDoc = {
+        name:    file.name,
+        size_mb: parseFloat((file.size / (1024 * 1024)).toFixed(2)),
+        status:  "loading",
+      };
+      setDocuments((prev) => {
+        const filtered = prev.filter((d) => d.name !== file.name);
+        return [...filtered, tempDoc];
+      });
+
+      try {
+        const response = await uploadDocument(file);
+        const uploadedDoc = {
+          ...response.document,
+          status: "ready",
+        };
+
+        setDocuments((prev) =>
+          prev.map((d) => (d.name === file.name ? uploadedDoc : d))
+        );
+        setActiveDocument(uploadedDoc.name);
+        if (uploadedDoc.document_id) {
+          newlyUploadedIds.push(uploadedDoc.document_id);
+        }
+      } catch (error) {
+        setDocuments((prev) => prev.filter((d) => d.name !== file.name));
+        uploadErrors.push(`${file.name}: ${error.message || "Upload failed"}`);
+      }
+    }
+
+    if (uploadErrors.length > 0) {
+      setUploadError(uploadErrors.join(" | "));
+    }
+
+    if (newlyUploadedIds.length > 0) {
+      const merged = Array.from(new Set([...selectedDocumentIds, ...newlyUploadedIds]));
+      await syncSelectedDocsToConversation(merged);
+    }
+
+    setIsUploading(false);
   }
 
   // ── Handle Sending a Chat Question ───────────────────────────────────────
@@ -134,19 +232,38 @@ export default function App() {
     setIsLoading(true);
 
     try {
-      const response = await askQuestion(question);
+      let convId = activeConversationId;
+      if (!convId) {
+        const created = await createConversation("New Conversation", selectedDocumentIds);
+        if (created?.conversation?.id) {
+          convId = created.conversation.id;
+          setActiveConversationId(convId);
+          localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, convId);
+        }
+      }
+
+      const response = await askQuestion(question, {
+        conversationId: convId,
+        documentIds:    selectedDocumentIds,
+      });
+
       const assistantMessage = {
-        role:    "assistant",
-        content:  response.answer,
-        sources:  response.sources || [],
+        role:               "assistant",
+        content:            response.answer,
+        sources:            response.sources || [],
+        citations:          response.citations || [],
+        hasReliableSources: response.has_reliable_sources,
+        provider:           response.provider,
       };
       setMessages((prev) => [...prev, assistantMessage]);
+      await refreshConversationsList();
     } catch (error) {
       const errorMessage = {
-        role:    "assistant",
-        content: `Sorry, something went wrong: ${error.message}`,
-        sources:  [],
-        isError:  true,
+        role:      "assistant",
+        content:   `Sorry, something went wrong: ${error.message}`,
+        sources:   [],
+        citations: [],
+        isError:   true,
       };
       setMessages((prev) => [...prev, errorMessage]);
     } finally {
@@ -154,10 +271,95 @@ export default function App() {
     }
   }
 
-  // ── Handle Document Click ─────────────────────────────────────────────────
-  function handleDocumentClick(docName) {
-    // Toggle: clicking the active doc deselects it
-    setActiveDocument((prev) => (prev === docName ? null : docName));
+  // ── Document Selection Handlers ───────────────────────────────────────────
+  function handleToggleDocument(doc) {
+    if (!doc?.document_id) return;
+    setActiveDocument(doc.name);
+    const exists = selectedDocumentIds.includes(doc.document_id);
+    const nextIds = exists
+      ? selectedDocumentIds.filter((id) => id !== doc.document_id)
+      : [...selectedDocumentIds, doc.document_id];
+    syncSelectedDocsToConversation(nextIds);
+  }
+
+  function handleSelectAllDocuments() {
+    const allIds = documents
+      .filter((d) => d.status !== "loading" && d.document_id)
+      .map((d) => d.document_id);
+    syncSelectedDocsToConversation(allIds);
+  }
+
+  function handleClearDocuments() {
+    syncSelectedDocsToConversation([]);
+  }
+
+  // ── Conversation Management Handlers ──────────────────────────────────────
+  async function handleNewConversation() {
+    try {
+      const res = await createConversation("New Conversation", selectedDocumentIds);
+      const conv = res?.conversation;
+      if (conv) {
+        setActiveConversationId(conv.id);
+        setMessages([]);
+        setInputValue("");
+        localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, conv.id);
+        await refreshConversationsList();
+      }
+    } catch (err) {
+      setUploadError(err.message || "Failed to create conversation.");
+    }
+  }
+
+  async function handleSelectConversation(convId) {
+    if (!convId || convId === activeConversationId) return;
+    try {
+      const res = await getConversation(convId);
+      const conv = res?.conversation;
+      if (conv) {
+        setActiveConversationId(conv.id);
+        setMessages(conv.messages || []);
+        setSelectedDocumentIds(conv.selected_document_ids || []);
+        setInputValue("");
+        localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, conv.id);
+        setMobileSidebarOpen(false);
+      }
+    } catch (err) {
+      setUploadError(err.message || "Failed to load conversation.");
+    }
+  }
+
+  async function handleDeleteConversation(convId) {
+    try {
+      await deleteConversation(convId);
+      const remaining = conversations.filter((c) => c.id !== convId);
+      setConversations(remaining);
+
+      if (activeConversationId === convId) {
+        if (remaining.length > 0) {
+          const detail = await getConversation(remaining[0].id);
+          const nextConv = detail?.conversation;
+          if (nextConv) {
+            setActiveConversationId(nextConv.id);
+            setMessages(nextConv.messages || []);
+            setSelectedDocumentIds(nextConv.selected_document_ids || []);
+            localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, nextConv.id);
+            return;
+          }
+        }
+        setActiveConversationId(null);
+        setMessages([]);
+        localStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
+      }
+    } catch (err) {
+      setUploadError(err.message || "Failed to delete conversation.");
+    }
+  }
+
+  // ── Handle Citation Click ────────────────────────────────────────────────
+  function handleCitationClick(citation, allCitations = []) {
+    if (!citation) return;
+    setActiveCitation(citation);
+    setActiveMessageCitations(allCitations.length > 0 ? allCitations : [citation]);
   }
 
   // ── Handle Clear Chat ─────────────────────────────────────────────────────
@@ -223,18 +425,27 @@ export default function App() {
   async function handleDeleteDocument(docName) {
     try {
       const response = await deleteDocument(docName);
+      const deletedId = response?.document_id;
       setDocuments((prev) => prev.filter((doc) => doc.name !== docName));
+      if (deletedId) {
+        setSelectedDocumentIds((prev) => prev.filter((id) => id !== deletedId));
+        setConversations((prev) =>
+          prev.map((c) => ({
+            ...c,
+            selected_document_ids: (c.selected_document_ids || []).filter((id) => id !== deletedId),
+          }))
+        );
+      }
       if (activeDocument === docName) {
         setActiveDocument(null);
-      }
-      if (response?.message) {
-        console.log(`[INFO] Deleted document: ${response.message}`);
       }
     } catch (error) {
       setUploadError(error.message || "Failed to delete document.");
       console.error("[ERROR] Delete failed:", error.message);
     }
   }
+
+  const activeConversation = conversations.find((c) => c.id === activeConversationId);
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
@@ -244,6 +455,8 @@ export default function App() {
         backendStatus={backendStatus}
         onMenuToggle={() => setMobileSidebarOpen((prev) => !prev)}
         showMenuButton={true}
+        activeMode={activeMode}
+        onModeChange={setActiveMode}
       />
 
       {/* 2-panel body */}
@@ -258,38 +471,75 @@ export default function App() {
         )}
 
         <div className="sidebar-shell">
-          {/* LEFT: Sidebar — document upload + list */}
+          {/* LEFT: Sidebar — document library + conversations */}
           <Sidebar
             documents={documents}
+            selectedDocumentIds={selectedDocumentIds}
             activeDocument={activeDocument}
-            onDocumentClick={(docName) => {
-              handleDocumentClick(docName);
-              setMobileSidebarOpen(false);
-            }}
+            onToggleDocument={handleToggleDocument}
+            onSelectAllDocuments={handleSelectAllDocuments}
+            onClearDocuments={handleClearDocuments}
             onUpload={handleUpload}
             onDelete={handleDeleteDocument}
             onSummarize={handleSummarize}
             uploadDisabled={isUploading}
             uploadError={uploadError}
+            conversations={conversations}
+            activeConversationId={activeConversationId}
+            onNewConversation={handleNewConversation}
+            onSelectConversation={handleSelectConversation}
+            onDeleteConversation={handleDeleteConversation}
           />
         </div>
 
         <div className="chat-panel">
-          {/* RIGHT: Chat area — messages + input */}
-          <ChatArea
-            messages={messages}
-            isLoading={isLoading}
-            hasDocuments={documents.filter(d => d.status === "ready" || d.status === "indexed").length > 0}
-            onSendMessage={handleSendMessage}
-            inputValue={inputValue}
-            onInputChange={setInputValue}
-            onClearChat={handleClearChat}
-          />
+          {activeMode === "quiz" ? (
+            <QuizPanel
+              documents={documents}
+              selectedDocumentIds={selectedDocumentIds}
+              activeConversationId={activeConversationId}
+              onSelectAllDocuments={handleSelectAllDocuments}
+              onCitationClick={handleCitationClick}
+            />
+          ) : activeMode === "flashcards" ? (
+            <FlashcardPanel
+              documents={documents}
+              selectedDocumentIds={selectedDocumentIds}
+              activeConversationId={activeConversationId}
+              onSelectAllDocuments={handleSelectAllDocuments}
+              onCitationClick={handleCitationClick}
+            />
+          ) : (
+            <ChatArea
+              messages={messages}
+              isLoading={isLoading}
+              hasDocuments={documents.filter(d => d.status === "ready" || d.status === "indexed").length > 0}
+              documents={documents}
+              selectedDocumentIds={selectedDocumentIds}
+              conversationTitle={activeConversation?.title || null}
+              onToggleDocument={handleToggleDocument}
+              onSelectAllDocuments={handleSelectAllDocuments}
+              onSendMessage={handleSendMessage}
+              inputValue={inputValue}
+              onInputChange={setInputValue}
+              onClearChat={handleClearChat}
+              onNewConversation={handleNewConversation}
+              onCitationClick={handleCitationClick}
+            />
+          )}
         </div>
 
         {/* Invisible scroll anchor at end of messages */}
         <div ref={messagesEndRef} />
       </div>
+
+      {/* PDF Citation Preview Modal */}
+      <PdfViewerModal
+        citation={activeCitation}
+        citations={activeMessageCitations}
+        onSelectCitation={(cit) => setActiveCitation(cit)}
+        onClose={() => setActiveCitation(null)}
+      />
     </div>
   );
 }

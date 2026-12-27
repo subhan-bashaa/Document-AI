@@ -1,75 +1,82 @@
-// components/Sidebar.jsx — Phase 4
-// Left panel of the DocuMind AI interface.
-//
-// Phase 4 additions:
-//   - Real drag-and-drop PDF upload (dragenter, dragover, dragleave, drop events)
-//   - File input onChange wired to onUpload prop
-//   - Client-side validation (type check, 16 MB size check) before sending to server
-//   - Visual drag-over highlight state
-//   - Upload error toast shown inline
-//
-// Props:
-//   documents:        array  — [{name, size_mb, status, pages?, chunks?}]
-//   activeDocument:   string — name of the currently selected document
-//   onDocumentClick:  fn(docName) — called when user clicks a document
-//   onUpload:         fn(File)    — called with the File object to upload
-//   onSummarize:      fn()        — called when Summarize button is clicked
-//   uploadDisabled:   bool        — true while a document is being processed
-//   uploadError:      string|null — error message to show in upload zone
+// components/Sidebar.jsx — Multi-PDF Library & Conversation History Sidebar
 
 import { useState, useRef } from "react";
+import {
+  UploadIcon,
+  FileIcon,
+  TrashIcon,
+  SparklesIcon,
+  ChatIcon,
+  PlusIcon,
+  AlertIcon,
+} from "./Icons";
 
-// Maximum file size we accept on the client side (16 MB)
-// This matches the backend's MAX_UPLOAD_SIZE_BYTES setting.
 const MAX_FILE_SIZE_BYTES = 16 * 1024 * 1024;
+
+function formatUploadDate(isoString) {
+  if (!isoString) return "";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 
 export default function Sidebar({
   documents = [],
+  selectedDocumentIds = [],
   activeDocument = null,
-  onDocumentClick = () => {},
+  onToggleDocument = () => {},
+  onSelectAllDocuments = () => {},
+  onClearDocuments = () => {},
   onUpload = () => {},
   onDelete = () => {},
   onSummarize = () => {},
   uploadDisabled = false,
   uploadError = null,
+  conversations = [],
+  activeConversationId = null,
+  onNewConversation = () => {},
+  onSelectConversation = () => {},
+  onDeleteConversation = () => {},
 }) {
-  // Track whether the user is dragging a file over the drop zone
   const [isDragOver, setIsDragOver] = useState(false);
-
-  // Track client-side validation errors (before sending to server)
   const [localError, setLocalError] = useState(null);
-
-  // Ref to the hidden file input so we can trigger it programmatically
   const fileInputRef = useRef(null);
 
-  // ── Client-side validation ─────────────────────────────────────────────────
-  // We validate here BEFORE calling onUpload so the user gets instant feedback.
-  // The backend will also validate — this is just a faster UX check.
-  function validateAndUpload(file) {
-    setLocalError(null); // Clear any previous error
+  function validateAndUploadFiles(fileList) {
+    setLocalError(null);
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
 
-    // Check 1: Must be a PDF by MIME type or extension
-    const isPdf =
-      file.type === "application/pdf" ||
-      file.name.toLowerCase().endsWith(".pdf");
+    const validFiles = [];
+    const errors = [];
 
-    if (!isPdf) {
-      setLocalError(`"${file.name}" is not a PDF. Only PDF files are accepted.`);
-      return;
+    for (const file of files) {
+      const isPdf =
+        file.type === "application/pdf" ||
+        file.name.toLowerCase().endsWith(".pdf");
+
+      if (!isPdf) {
+        errors.push(`"${file.name}" is not a PDF.`);
+        continue;
+      }
+
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+        errors.push(`"${file.name}" is too large (${sizeMB} MB, max 16 MB).`);
+        continue;
+      }
+
+      validFiles.push(file);
     }
 
-    // Check 2: Must not exceed 16 MB
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-      setLocalError(`File is too large (${sizeMB} MB). Maximum allowed size is 16 MB.`);
-      return;
+    if (errors.length > 0) {
+      setLocalError(errors.join(" "));
     }
 
-    // All checks passed — hand the File object to the parent (App.jsx)
-    onUpload(file);
+    if (validFiles.length > 0) {
+      onUpload(validFiles);
+    }
   }
-
-  // ── Drag-and-Drop Event Handlers ───────────────────────────────────────────
 
   function handleDragEnter(e) {
     e.preventDefault();
@@ -78,7 +85,6 @@ export default function Sidebar({
   }
 
   function handleDragOver(e) {
-    // Prevent the browser's default behaviour (which is to open the file)
     e.preventDefault();
     e.stopPropagation();
     if (!uploadDisabled) setIsDragOver(true);
@@ -94,60 +100,49 @@ export default function Sidebar({
     e.preventDefault();
     e.stopPropagation();
     setIsDragOver(false);
-
     if (uploadDisabled) return;
-
-    // e.dataTransfer.files is a FileList — grab the first file
-    const files = e.dataTransfer.files;
-    if (files && files.length > 0) {
-      validateAndUpload(files[0]);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      validateAndUploadFiles(e.dataTransfer.files);
     }
   }
 
-  // ── File Input onChange Handler ────────────────────────────────────────────
   function handleFileInputChange(e) {
-    const file = e.target.files?.[0];
-    if (file) {
-      validateAndUpload(file);
+    if (e.target.files && e.target.files.length > 0) {
+      validateAndUploadFiles(e.target.files);
     }
-    // Reset the input so the same file can be re-uploaded if needed
     e.target.value = "";
   }
 
-  // Use the server error if no local error is present
   const displayError = localError || uploadError;
+  const readyDocs = documents.filter((d) => d.status !== "loading");
 
-  // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <aside className="sidebar" role="complementary" aria-label="Document panel">
+    <aside className="sidebar" role="complementary" aria-label="Document and conversation panel">
 
       {/* ── Section 1: Upload Zone ─────────────────────────────── */}
       <div className="sidebar-section">
         <div className="sidebar-section-title">
-          <span aria-hidden="true">📁</span> Upload Document
+          <UploadIcon size={13} />
+          <span>Upload PDFs</span>
         </div>
 
-        {/* Drop zone — handles both drag-and-drop and click-to-browse */}
         <div
           className={[
             "upload-zone",
-            isDragOver   ? "drag-over"  : "",
+            isDragOver ? "drag-over" : "",
             uploadDisabled ? "disabled" : "",
           ].join(" ")}
           role="button"
           tabIndex={uploadDisabled ? -1 : 0}
-          aria-label="Upload PDF — drag and drop or click to browse"
+          aria-label="Upload one or more PDFs — drag and drop or click to browse"
           aria-disabled={uploadDisabled}
-          // Drag events
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          // Click opens the hidden file input
           onClick={() => {
             if (!uploadDisabled) fileInputRef.current?.click();
           }}
-          // Keyboard: Enter or Space also opens the file picker
           onKeyDown={(e) => {
             if ((e.key === "Enter" || e.key === " ") && !uploadDisabled) {
               e.preventDefault();
@@ -155,138 +150,160 @@ export default function Sidebar({
             }
           }}
         >
-          {/* Hidden native file input */}
           <input
             ref={fileInputRef}
             id="pdf-upload-input"
             type="file"
             accept=".pdf"
+            multiple
             className="upload-input"
-            style={{ display: "none" }}   // hidden — triggered programmatically
+            style={{ display: "none" }}
             disabled={uploadDisabled}
-            aria-label="Select PDF file"
+            aria-label="Select PDF files"
             onChange={handleFileInputChange}
           />
 
-          {/* Icon — changes based on state */}
           <span className="upload-icon" aria-hidden="true">
-            {uploadDisabled ? "⏳" : isDragOver ? "📂" : "📄"}
+            <UploadIcon size={24} />
           </span>
 
-          {/* Primary text */}
           <div className="upload-zone-text">
             {uploadDisabled
-              ? "Uploading document…"
+              ? "Uploading PDF(s)…"
               : isDragOver
-              ? "Drop your PDF here"
-              : "Drag & Drop PDF here"}
+              ? "Drop PDFs here"
+              : "Drag & Drop PDFs here"}
           </div>
 
-          {/* Hint text */}
           <div className="upload-zone-hint">
             {uploadDisabled
-              ? "Please wait while the file is uploaded"
+              ? "Extracting and indexing pages…"
               : isDragOver
               ? "Release to upload"
-              : <>or <span>browse files</span> · PDF · Max 16 MB</>}
+              : <>or <span>browse multiple files</span> · Max 16 MB each</>}
           </div>
         </div>
 
-        {/* Inline error message below the drop zone */}
         {displayError && (
           <div className="upload-error" role="alert">
-            <span aria-hidden="true">⚠️</span> {displayError}
+            <AlertIcon size={14} /> <span>{displayError}</span>
           </div>
         )}
       </div>
 
-      {/* ── Section 2: Document List Header ───────────────────── */}
-      <div className="sidebar-section" style={{ paddingBottom: "var(--space-sm)" }}>
-        <div className="sidebar-section-title">
-          <span aria-hidden="true">📚</span>
-          Uploaded Documents
+      {/* ── Section 2: Document Library ────────────────────────── */}
+      <div className="sidebar-section sidebar-section-compact">
+        <div className="sidebar-section-title" style={{ marginBottom: 0 }}>
+          <FileIcon size={13} />
+          <span>Document Library</span>
           {documents.length > 0 && (
-            <span style={{
-              marginLeft: "auto",
-              background: "var(--color-primary-glow)",
-              border: "1px solid rgba(99,102,241,0.3)",
-              borderRadius: "var(--radius-full)",
-              padding: "1px 8px",
-              fontSize: "0.65rem",
-              color: "var(--color-primary-light)",
-              fontWeight: 700,
-            }}>
-              {documents.length}
+            <span className="sidebar-count-pill">
+              {selectedDocumentIds.length}/{documents.length}
             </span>
           )}
         </div>
-      </div>
 
-      {/* ── Scrollable Document List ───────────────────────────── */}
-      <div className="document-list" role="list" aria-label="Uploaded documents">
-        {documents.length === 0 ? (
-          <div style={{
-            textAlign: "center",
-            padding: "var(--space-lg)",
-            color: "var(--color-text-muted)",
-            fontSize: "0.8rem",
-            lineHeight: 1.6,
-          }}>
-            No documents yet.<br />
-            Upload a PDF to get started.
-          </div>
-        ) : (
-          documents.map((doc) => (
-            <div
-              key={doc.name}
-              className={`document-item ${activeDocument === doc.name ? "active" : ""}`}
-              role="listitem"
-              onClick={() => onDocumentClick(doc.name)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") onDocumentClick(doc.name);
-              }}
-              tabIndex={0}
-              aria-label={`Document: ${doc.name}, ${doc.size_mb} MB, status: ${doc.status}`}
-              aria-pressed={activeDocument === doc.name}
+        {readyDocs.length > 0 && (
+          <div className="sidebar-bulk-actions">
+            <button
+              type="button"
+              className="sidebar-mini-btn"
+              onClick={onSelectAllDocuments}
+              disabled={selectedDocumentIds.length === readyDocs.length}
             >
-              <span className="document-icon" aria-hidden="true">📄</span>
-
-              <div className="document-info">
-                <div className="document-name" title={doc.name}>
-                  {doc.name}
-                </div>
-                <div className="document-meta">
-                  {/* Phase 5: pages comes from PyMuPDF extraction */}
-                  {doc.pages  ? `${doc.pages} pages` : `${doc.size_mb || "?"} MB`}
-                  {doc.chunks ? ` · ${doc.chunks} chunks` : ""}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="document-delete-btn"
-                aria-label={`Delete ${doc.name}`}
-                title={`Delete ${doc.name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(doc.name);
-                }}
-              >
-                🗑
-              </button>
-
-              {/* Coloured status dot */}
-              <div
-                className={`document-status ${doc.status ?? "ready"}`}
-                title={doc.status === "loading" ? "Uploading…" : "Ready"}
-                aria-hidden="true"
-              />
-            </div>
-          ))
+              Select All
+            </button>
+            <button
+              type="button"
+              className="sidebar-mini-btn"
+              onClick={onClearDocuments}
+              disabled={selectedDocumentIds.length === 0}
+            >
+              Clear
+            </button>
+          </div>
         )}
       </div>
 
-      {/* ── Summarize Button (Phase 14) ────────────────────────── */}
+      <div className="document-list" role="list" aria-label="Uploaded documents">
+        {documents.length === 0 ? (
+          <div className="sidebar-empty-hint">
+            No documents yet.<br />
+            Upload one or more PDFs to start.
+          </div>
+        ) : (
+          documents.map((doc) => {
+            const isSelected = doc.document_id
+              ? selectedDocumentIds.includes(doc.document_id)
+              : false;
+            const dateStr = formatUploadDate(doc.uploaded_at);
+
+            return (
+              <div
+                key={doc.document_id || doc.name}
+                className={`document-item ${isSelected ? "active" : ""}`}
+                role="listitem"
+                onClick={() => doc.status !== "loading" && onToggleDocument(doc)}
+                onKeyDown={(e) => {
+                  if ((e.key === "Enter" || e.key === " ") && doc.status !== "loading") {
+                    e.preventDefault();
+                    onToggleDocument(doc);
+                  }
+                }}
+                tabIndex={0}
+                aria-label={`Document: ${doc.name}, ${isSelected ? "selected" : "not selected"}`}
+                aria-pressed={isSelected}
+              >
+                <input
+                  type="checkbox"
+                  className="document-checkbox"
+                  checked={isSelected}
+                  disabled={doc.status === "loading"}
+                  onChange={() => {}}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (doc.status !== "loading") onToggleDocument(doc);
+                  }}
+                  aria-label={`Select ${doc.name} for conversation`}
+                />
+
+                <div className="document-info">
+                  <div className="document-name" title={doc.name}>
+                    {doc.name}
+                  </div>
+                  <div className="document-meta">
+                    {doc.pages ? `${doc.pages}p` : ""}
+                    {doc.pages && doc.size_mb !== undefined ? " · " : ""}
+                    {doc.size_mb !== undefined ? `${doc.size_mb} MB` : ""}
+                    {dateStr ? ` · ${dateStr}` : ""}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="document-delete-btn"
+                  aria-label={`Delete ${doc.name}`}
+                  title={`Delete ${doc.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(doc.name);
+                  }}
+                >
+                  <TrashIcon size={13} />
+                </button>
+
+                <div
+                  className={`document-status ${doc.status ?? "ready"}`}
+                  title={doc.status === "loading" ? "Uploading…" : "Ready"}
+                  aria-hidden="true"
+                />
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* ── Summarize Button ───────────────────────────────────── */}
       <button
         className="summarize-btn"
         onClick={onSummarize}
@@ -294,9 +311,69 @@ export default function Sidebar({
         title={activeDocument ? `Summarize ${activeDocument}` : "Select a document first"}
         aria-label={activeDocument ? `Summarize ${activeDocument}` : "Select a document to enable summarization"}
       >
-        <span aria-hidden="true">✨</span>
-        Summarize Document
+        <SparklesIcon size={14} />
+        <span>Summarize {activeDocument ? `"${activeDocument.slice(0, 18)}${activeDocument.length > 18 ? "…" : ""}"` : "Document"}</span>
       </button>
+
+      {/* ── Section 3: Conversations ───────────────────────────── */}
+      <div className="sidebar-section sidebar-section-compact conversations-header-section">
+        <div className="sidebar-section-title" style={{ marginBottom: 0 }}>
+          <ChatIcon size={13} />
+          <span>Conversations</span>
+        </div>
+        <button
+          type="button"
+          className="new-chat-btn"
+          onClick={onNewConversation}
+          title="Start a new conversation"
+        >
+          <PlusIcon size={12} />
+          <span>New Chat</span>
+        </button>
+      </div>
+
+      <div className="conversation-list" role="list" aria-label="Saved conversations">
+        {conversations.length === 0 ? (
+          <div className="sidebar-empty-hint" style={{ padding: "8px 0" }}>
+            No saved chats yet.
+          </div>
+        ) : (
+          conversations.map((conv) => (
+            <div
+              key={conv.id}
+              role="listitem"
+              tabIndex={0}
+              className={`conversation-item ${conv.id === activeConversationId ? "active" : ""}`}
+              onClick={() => onSelectConversation(conv.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") onSelectConversation(conv.id);
+              }}
+              aria-current={conv.id === activeConversationId ? "true" : undefined}
+            >
+              <div className="conversation-info">
+                <div className="conversation-title" title={conv.title}>
+                  {conv.title || "New Conversation"}
+                </div>
+                <div className="conversation-meta">
+                  {(conv.selected_document_ids || []).length} PDF{(conv.selected_document_ids || []).length !== 1 ? "s" : ""} · {conv.message_count || 0} msg{(conv.message_count || 0) !== 1 ? "s" : ""}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="document-delete-btn"
+                aria-label={`Delete conversation ${conv.title}`}
+                title="Delete conversation"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteConversation(conv.id);
+                }}
+              >
+                <TrashIcon size={13} />
+              </button>
+            </div>
+          ))
+        )}
+      </div>
 
     </aside>
   );

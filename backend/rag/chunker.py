@@ -24,7 +24,20 @@
 # so they can be tuned without code changes.
 
 
-def chunk_pages(pages: list[dict], chunk_size: int = 1000, overlap: int = 150) -> list[dict]:
+import hashlib
+
+
+def _fallback_document_id(source: str) -> str:
+    """Deterministic fallback document_id when one is not explicitly provided."""
+    return f"doc_{hashlib.sha256(source.encode('utf-8')).hexdigest()[:16]}"
+
+
+def chunk_pages(
+    pages: list[dict],
+    chunk_size: int = 1000,
+    overlap: int = 150,
+    document_id: str | None = None,
+) -> list[dict]:
     """
     Split extracted page text into overlapping chunks for embedding.
 
@@ -33,17 +46,20 @@ def chunk_pages(pages: list[dict], chunk_size: int = 1000, overlap: int = 150) -
 
     Each output chunk dict looks like:
         {
-            "text":     "...",                    <- chunk text (<= chunk_size chars)
-            "source":   "report.pdf",             <- original filename
-            "page":     3,                        <- 1-based page number
-            "chunk_id": "report.pdf_p3_c0"        <- unique ID for ChromaDB
+            "text":        "...",                    <- chunk text (<= chunk_size chars)
+            "source":      "report.pdf",             <- original filename
+            "document_id": "doc_a1b2c3d4e5f67890",   <- stable document ID
+            "page":        3,                        <- 1-based page number
+            "chunk_index": 0,                        <- 0-based index within page
+            "chunk_id":    "doc_a1b2c3d4_p3_c0"      <- unique ID for ChromaDB
         }
 
     Args:
-        pages:      List of page dicts produced by loader.load_pdf().
-        chunk_size: Maximum number of characters per chunk (default 1000).
-        overlap:    Number of characters shared between adjacent chunks (default 150).
-                    Must be less than chunk_size.
+        pages:       List of page dicts produced by loader.load_pdf().
+        chunk_size:  Maximum number of characters per chunk (default 1000).
+        overlap:     Number of characters shared between adjacent chunks (default 150).
+                     Must be less than chunk_size.
+        document_id: Optional stable document ID to attach to every chunk.
 
     Returns:
         List of chunk dicts, ordered by (page, chunk_index).
@@ -77,15 +93,18 @@ def chunk_pages(pages: list[dict], chunk_size: int = 1000, overlap: int = 150) -
         text   = page_dict["text"]
         page   = page_dict["page"]
         source = page_dict["source"]
+        doc_id = document_id or page_dict.get("document_id") or _fallback_document_id(source)
 
         # If the entire page fits in one chunk, no splitting needed
         if len(text) <= chunk_size:
-            chunk_id = _make_chunk_id(source, page, 0)
+            chunk_id = _make_chunk_id(source, page, 0, doc_id)
             all_chunks.append({
-                "text":     text,
-                "source":   source,
-                "page":     page,
-                "chunk_id": chunk_id,
+                "text":        text,
+                "source":      source,
+                "document_id": doc_id,
+                "page":        page,
+                "chunk_index": 0,
+                "chunk_id":    chunk_id,
             })
             continue
 
@@ -99,12 +118,14 @@ def chunk_pages(pages: list[dict], chunk_size: int = 1000, overlap: int = 150) -
 
             # Only add non-empty chunks (strip can make short ones empty)
             if chunk_text:
-                chunk_id = _make_chunk_id(source, page, chunk_index)
+                chunk_id = _make_chunk_id(source, page, chunk_index, doc_id)
                 all_chunks.append({
-                    "text":     chunk_text,
-                    "source":   source,
-                    "page":     page,
-                    "chunk_id": chunk_id,
+                    "text":        chunk_text,
+                    "source":      source,
+                    "document_id": doc_id,
+                    "page":        page,
+                    "chunk_index": chunk_index,
+                    "chunk_id":    chunk_id,
                 })
                 chunk_index += 1
 
@@ -121,16 +142,11 @@ def chunk_pages(pages: list[dict], chunk_size: int = 1000, overlap: int = 150) -
 
 # ── Helper ─────────────────────────────────────────────────────────────────────
 
-def _make_chunk_id(source: str, page: int, chunk_index: int) -> str:
+def _make_chunk_id(source: str, page: int, chunk_index: int, document_id: str | None = None) -> str:
     """
     Build a deterministic, human-readable chunk ID.
 
-    Format:  "<source>_p<page>_c<chunk_index>"
-    Example: "college_handbook.pdf_p3_c0"
-
-    WHY: ChromaDB uses this ID to detect duplicates.
-    Using a deterministic ID means re-uploading the same PDF
-    replaces existing chunks rather than creating duplicates.
+    Format:  "<document_id>_p<page>_c<chunk_index>"
     """
-    safe_source = source.replace(" ", "_")
-    return f"{safe_source}_p{page}_c{chunk_index}"
+    prefix = document_id if document_id else source.replace(" ", "_")
+    return f"{prefix}_p{page}_c{chunk_index}"

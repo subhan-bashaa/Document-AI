@@ -1,51 +1,31 @@
 // components/EmptyState.jsx
-// Shown in the chat area when no documents have been uploaded yet.
-// Guides the user to upload a PDF to get started.
+import { FileIcon, SearchIcon, SparklesIcon, BookOpenIcon, CheckIcon } from "./Icons";
 
 export default function EmptyState() {
+  const highlights = [
+    { Icon: SearchIcon,   text: "Grounded semantic & keyword retrieval across selected PDFs" },
+    { Icon: SparklesIcon, text: "Answers strictly backed by your uploaded documents" },
+    { Icon: BookOpenIcon, text: "Clickable page-level citations with PDF preview" },
+    { Icon: CheckIcon,    text: "AI Quizzes, Flashcards, and Voice interaction built in" },
+  ];
+
   return (
     <div className="empty-state animate-fade-in" role="status" aria-label="No documents uploaded">
-      {/* Decorative icon */}
-      <div className="empty-state-icon" aria-hidden="true">📄</div>
+      <div className="empty-state-badge" aria-hidden="true">
+        <FileIcon size={28} />
+      </div>
 
-      <h2 className="empty-state-title">Responsible document search starts here</h2>
+      <h2 className="empty-state-title">Start researching with your documents</h2>
 
       <p className="empty-state-text">
-        Upload a PDF to ground your questions in trusted source material.
-        Answers are generated only from the uploaded document set,
-        helping reduce hallucination and improve traceability.
+        Upload one or more PDF files in the sidebar to ask source-grounded questions,
+        generate quizzes, or study with flashcards.
       </p>
 
-      {/* Feature highlights */}
-      <div style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "var(--space-sm)",
-        marginTop: "var(--space-md)",
-        width: "100%",
-        maxWidth: "320px"
-      }}>
-        {[
-          { icon: "🔍", text: "Grounded retrieval from uploaded document pages" },
-          { icon: "🤖", text: "Responsible AI answers based only on source material" },
-          { icon: "📍", text: "Source-backed answers with page references" },
-          { icon: "🛡️", text: "Trust-first design to reduce hallucination" },
-        ].map(({ icon, text }) => (
-          <div
-            key={text}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "var(--space-sm)",
-              padding: "var(--space-sm) var(--space-md)",
-              background: "var(--color-bg-surface)",
-              borderRadius: "var(--radius-md)",
-              border: "1px solid var(--color-border)",
-              fontSize: "0.8rem",
-              color: "var(--color-text-secondary)",
-            }}
-          >
-            <span aria-hidden="true">{icon}</span>
+      <div className="empty-state-list">
+        {highlights.map(({ Icon, text }) => (
+          <div key={text} className="empty-state-item">
+            <span className="empty-state-item-icon"><Icon size={15} /></span>
             <span>{text}</span>
           </div>
         ))}
